@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Icon, Switch, Seg, Avatar, shortName } from '../components/ui.jsx';
-import { settingsOf, DEFAULT_SETTINGS, closeSeason, seasonAsLeague, computeHandicaps, standings, seasonSkins, sortedWeeks } from '../lib/golf.js';
+import { settingsOf, DEFAULT_SETTINGS, closeSeason, seasonAsLeague, computeHandicaps, standings, seasonSkins, sortedWeeks, goldWeek, potOfGold } from '../lib/golf.js';
+import { fmtDate } from '../lib/helpers.js';
 import { Sheet, money, fmtIdx } from '../components/ui.jsx';
 import { demoLeague } from '../lib/seed.js';
 import { cloudConfig, saveCloudConfig, hasBuiltInCloud } from '../config.js';
@@ -63,6 +64,9 @@ export default function League({ ctx }) {
           <div className="grid-2">
             <section className="card">
               <div className="card-title">Handicaps & standings</div>
+              <Setting label="Play without handicaps" desc="Standings, team results and skins all go gross. Handicaps keep tracking in the background, so you can turn them back on any time without losing anything.">
+                <Switch on={!!s.noHandicaps} onChange={(v) => set((x) => (x.noHandicaps = v))} label="Play without handicaps" />
+              </Setting>
               <Setting label="Rounds before handicaps kick in" desc="Until then, everyone plays off their starting index (0 by default).">
                 <select className="input" style={{ width: 84 }} value={s.minRounds} onChange={(e) => set((x) => (x.minRounds = +e.target.value))}>{[3, 4, 5, 6].map((n) => <option key={n}>{n}</option>)}</select>
               </Setting>
@@ -86,17 +90,19 @@ export default function League({ ctx }) {
             </section>
             <section className="card">
               <div className="card-title">Skins</div>
-              <Setting label="Scoring"><Seg value={s.skins.mode} onChange={(v) => set((x) => (x.skins.mode = v))} options={[{ value: 'net', label: 'Net' }, { value: 'gross', label: 'Gross' }]} /></Setting>
-              <Setting label="Carryovers" desc="A tied hole rolls into the next one."><Switch on={s.skins.carryover} onChange={(v) => set((x) => (x.skins.carryover = v))} /></Setting>
-              <Setting label="Still tied after the 9th">
-                <select className="input" style={{ width: 150 }} value={s.skins.endCarry} disabled={!s.skins.carryover} onChange={(e) => set((x) => (x.skins.endCarry = e.target.value))}><option value="split">Split among tied</option><option value="none">Unclaimed</option></select>
+              <Setting label="Scoring" desc={s.noHandicaps ? 'Gross while the league plays without handicaps.' : undefined}>
+                {s.noHandicaps ? <Seg value="gross" onChange={() => {}} options={[{ value: 'gross', label: 'Gross' }]} /> : <Seg value={s.skins.mode} onChange={(v) => set((x) => (x.skins.mode = v))} options={[{ value: 'gross', label: 'Gross' }, { value: 'net', label: 'Net' }]} />}
               </Setting>
+              <p className="muted" style={{ fontSize: 12.5, margin: '2px 0 8px' }} data-testid="skins-rule">
+                <b>No ties.</b> A skin goes only to an outright low score; a tied hole pays nobody. The week's pot splits over the holes that were won, each skin rounded down to whole dollars. The change, or the whole pot if nobody wins a skin, goes into the pot of gold.
+              </p>
               <Setting label="Buy-in per player" desc="Set to 0 to play for bragging rights.">
                 <input className="input" style={{ width: 84 }} inputMode="decimal" defaultValue={s.skins.buyIn} onBlur={(e) => set((x) => (x.skins.buyIn = +e.target.value || 0))} />
               </Setting>
               <Setting label="Net skins allowance" desc="Many leagues give half strokes for skins.">
-                <select className="input" style={{ width: 96 }} value={s.skins.netAllowance} disabled={s.skins.mode !== 'net'} onChange={(e) => set((x) => (x.skins.netAllowance = +e.target.value))}>{[1, 0.75, 0.5].map((n) => <option key={n} value={n}>{n * 100}%</option>)}</select>
+                <select className="input" style={{ width: 96 }} value={s.skins.netAllowance} disabled={s.skins.mode !== 'net' || s.noHandicaps} onChange={(e) => set((x) => (x.skins.netAllowance = +e.target.value))}>{[1, 0.75, 0.5].map((n) => <option key={n} value={n}>{n * 100}%</option>)}</select>
               </Setting>
+              <PotOfGoldSetting league={league} s={s} set={set} hcp={ctx.derived?.hcp} />
               <div className="card-title" style={{ marginTop: 14 }}>Simulator house rules</div>
               <Setting label="Putting" desc="Use one mode for the whole league.">
                 <select className="input" style={{ width: 168 }} value={s.house.gimme} onChange={(e) => set((x) => (x.house.gimme = e.target.value))}>
@@ -376,3 +382,22 @@ function SeasonSheet({ ctx, entry, onClose }) {
 }
 
 export { DEFAULT_SETTINGS };
+
+/** Pot of gold: off until the season winds down; then the commissioner picks the final week and the whole pot pays out in its skins. */
+function PotOfGoldSetting({ league, s, set, hcp }) {
+  const g = s.skins.potOfGold || {};
+  const gw = goldWeek(league);
+  const pot = potOfGold(league, hcp || computeHandicaps(league));
+  return (
+    <div data-testid="gold-setting">
+      <Setting label="Pay out the pot of gold" desc={`Now ${money(pot.total)}. It grows all season; turn this on near the end and pick the final week.`}>
+        <Switch on={!!g.on} label="Pay out the pot of gold" onChange={(v) => set((x) => { x.skins.potOfGold = { ...(x.skins.potOfGold || {}), on: v }; })} />
+      </Setting>
+      {g.on && (
+        <Setting label="Final week" desc={gw ? `Week ${gw.number} · ${fmtDate(gw.date, { weekday: 'short', month: 'short', day: 'numeric' })}: the whole pot pays out in that week's skins.` : g.date ? 'No week on or after that date yet. It pays out in the first week scheduled on or after it.' : 'Pick the date of the last week.'}>
+          <input type="date" className="input" style={{ width: 160 }} value={g.date || ''} onChange={(e) => set((x) => { x.skins.potOfGold = { ...(x.skins.potOfGold || {}), on: true, date: e.target.value }; })} data-testid="gold-date" />
+        </Setting>
+      )}
+    </div>
+  );
+}

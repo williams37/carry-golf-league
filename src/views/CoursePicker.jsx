@@ -1,16 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Sheet, Seg } from '../components/ui.jsx';
-import { loadLibrary, searchCourses, scorecardImage, defaultPars, ninePar, nineFrom18, estimateFromDifficulty, courseFromLibrary, teeSetsFromCard, SGT_URL } from '../lib/courseLibrary.js';
+import { loadLibrary, searchCourses, scorecardImage, defaultPars, ninePar, nineFrom18, estimateFromDifficulty, courseFromLibrary, teeSetsFromCard, cardNine, rankIndexes, SGT_URL } from '../lib/courseLibrary.js';
 import { uid } from '../lib/seed.js';
 import { teeColor } from './teeColor.js';
 
-/** Card stroke indexes (1–18 or 1–9) for the chosen nine → 1–9 by difficulty order. */
-export function rankIndexes(idx) {
-  const v = idx.map((x, i) => [Number(x), i]);
-  if (v.some(([x]) => !Number.isFinite(x) || x < 1)) return null;
-  const out = Array(9); [...v].sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach(([, i], r) => { out[i] = r + 1; });
-  return out;
-}
+export { rankIndexes } from '../lib/courseLibrary.js';
 const DEFAULT_SI = [1, 5, 9, 3, 7, 2, 8, 4, 6];
 const DIFF = [{ value: 'any', label: 'Any' }, { value: 'easy', label: 'Easy' }, { value: 'medium', label: 'Mid' }, { value: 'hard', label: 'Hard' }];
 const HOLES = [{ value: 'any', label: 'All' }, { value: '18', label: '18-hole' }, { value: '9', label: '9-hole' }];
@@ -88,10 +82,13 @@ export default function CoursePicker({ open, onClose, onPick, onManual, saved = 
 
 function NineSetup({ course: c, saved, onBack, onClose, onPick }) {
   const [nine, setNine] = useState('front');
-  const [par18, setPar18] = useState(c.par ?? 72);
+  // Pars and index come straight off the scorecard when the weekly sync could read them; otherwise a starting guess.
+  const cardPar18 = c.cardPar?.length === 18 ? c.cardPar.reduce((a, b) => a + b, 0) : null;
+  const [par18, setPar18] = useState(cardPar18 ?? c.par ?? 72);
   const p9 = c.nine ? (c.par ?? 36) : ninePar({ ...c, par: Number(par18) || c.par }, nine);
-  const [pars, setPars] = useState(() => defaultPars(p9));
-  const [idx, setIdx] = useState(DEFAULT_SI);
+  const fromCard = cardNine(c, nine);
+  const [pars, setPars] = useState(() => fromCard.pars || defaultPars(p9));
+  const [idx, setIdx] = useState(() => fromCard.index || DEFAULT_SI);
   const card = c.cardTees || [];
   const [source, setSource] = useState(card.length ? 'scorecard' : 'estimated');
   const [tees, setTees] = useState('');
@@ -100,12 +97,12 @@ function NineSetup({ course: c, saved, onBack, onClose, onPick }) {
   const [r18, setR18] = useState('');
   const [s18, setS18] = useState('');
   const [imgOk, setImgOk] = useState(true);
-  useEffect(() => { setPars(defaultPars(p9)); }, [nine]); // eslint-disable-line
+  useEffect(() => { const n = cardNine(c, nine); setPars(n.pars || defaultPars(p9)); setIdx(n.index || DEFAULT_SI); }, [nine]); // eslint-disable-line
   const already = saved.find((s) => s.lib?.id === c.id && (s.lib.nine === nine || c.nine));
   const parSum = pars.reduce((a, b) => a + (Number(b) || 0), 0);
   const parsOk = pars.every((p) => Number(p) >= 3 && Number(p) <= 6);
   const si = rankIndexes(idx);
-  const teeSets = useMemo(() => teeSetsFromCard(card, { nine9: c.nine, par9: parSum, par18: Number(par18) || c.par }), [card, parSum, par18, c.nine, c.par]);
+  const teeSets = useMemo(() => teeSetsFromCard(card, { nine9: c.nine, par9: parSum, par18: Number(par18) || c.par, nine }), [card, parSum, par18, c.nine, c.par, nine]);
   const chosen = source === 'scorecard' && teeName ? teeSets.find((t) => t.name === teeName) : null;
   const real = chosen ? { rating: chosen.rating, slope: chosen.slope } : source === 'scorecard' ? nineFrom18({ rating18: r18, slope18: s18, par18, par9: parSum }) : null;
   const est = estimateFromDifficulty(c.diff, parSum);
@@ -153,7 +150,7 @@ function NineSetup({ course: c, saved, onBack, onClose, onPick }) {
             <span className="lab">Index</span>{idx.map((x, i) => <input key={i} className="input" inputMode="numeric" aria-label={`Card index hole ${i + 1 + offset}`} value={x} onChange={(e) => setAt(idx, setIdx, i, e.target.value)} />)}
           </div>
           <small className="muted" style={{ display: 'block', marginTop: 6 }}>
-            Nine par <b className="num">{parSum}</b>{!c.nine && c.par ? ` of ${par18}` : ''}. Pars are a starting guess: copy them from the card. Type the card's <b>INDEX</b> as printed (1–18 is fine). Carry ranks it 1–9 for handicap strokes{si ? `: ${si.join(' ')}` : ''}.
+            Nine par <b className="num">{parSum}</b>{!c.nine && c.par ? ` of ${par18}` : ''}. {fromCard.pars ? <>Par{fromCard.index ? ' and index' : ''} read from the scorecard for {c.nine ? 'this nine' : nine === 'back' ? 'holes 10–18' : 'holes 1–9'}. Check them against the card above.</> : 'Pars are a starting guess: copy them from the card.'} Type the card's <b>INDEX</b> as printed (1–18 is fine). Carry ranks it 1–9 for handicap strokes{si ? `: ${si.join(' ')}` : ''}.
           </small>
         </div>
 
@@ -171,15 +168,15 @@ function NineSetup({ course: c, saved, onBack, onClose, onPick }) {
                     <button key={t.name} role="radio" aria-checked={teeName === t.name} className={`tee-opt ${teeName === t.name ? 'on' : ''}`} onClick={() => setTeeName(t.name)}>
                       <span className="tee-dot" style={{ background: teeColor(t.name) }} />
                       <b>{t.name}</b>
-                      <span className="muted num">{t.card}</span>
+                      {t.yards ? <span className="num tee-yds">{t.yards.toLocaleString()} yds</span> : <span className="muted num">{t.card}</span>}
                       <span className="grow" />
-                      <span className="num">{t.rating} / {t.slope}</span>
+                      <span className="muted num" style={{ fontSize: 12.5 }}>{t.rating} / {t.slope}</span>
                     </button>
                   ))}
                   <button role="radio" aria-checked={!teeName} className={`tee-opt ${!teeName ? 'on' : ''}`} onClick={() => setTeeName('')}>
                     <span className="tee-dot" style={{ background: 'transparent', border: '1.5px dashed var(--muted)' }} /><b>Another tee</b><span className="grow" /><span className="muted">type it in</span>
                   </button>
-                  <small className="muted">Read from the Simulator Golf Tour scorecard ({card.length} tee{card.length > 1 ? 's' : ''}): 18-hole rating/slope on the left, this nine on the right. Check it against the card above. Every tee is saved, so each week can pick its own.</small>
+                  <small className="muted">Read from the Simulator Golf Tour scorecard ({card.length} tee{card.length > 1 ? 's' : ''}): this nine's yardage, then its 9-hole rating / slope. Check it against the card above. Every tee is saved, so each week can pick its own.</small>
                 </div>
               )}
               {(!teeSets.length || !teeName) && <>

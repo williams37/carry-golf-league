@@ -135,18 +135,19 @@ describe('skins opt-in', () => {
     expect(sk.pot).toBe(0);
   });
   it('payout: who won what, owed and net per player', () => {
-    const lg = league({ settings: { skins: { mode: 'gross', buyIn: 5, carryover: true } } });
+    const lg = league({ settings: { skins: { mode: 'gross', buyIn: 5 } } });
     const w = week(1, [[-1, 0, 0, 0, 0, 0, 0, 0, 0], [0, -1, 0, 0, 0, 0, 0, 0, 0], 0, 0], { skinsIn: { p0: true, p1: true, p2: true, p3: true } });
     lg.weeks = [w];
     const sk = weekSkins(lg, w);
     const pay = skinsPayout(lg, w, sk);
     expect(pay.pot).toBe(20);
-    // holes 1 and 2 won; holes 3–9 tie → carry → split 4 ways on the 9th (7 skins)
+    // holes 1 and 2 won; holes 3–9 tie and pay nobody → the $20 splits over the 2 won skins
     const p0 = pay.rows.find((r) => r.key === 'p0');
-    expect(p0.holes).toEqual([1, 9]);
-    expect(p0.owed).toBeCloseTo(20 * (1 + 7 / 4) / 9, 2);
-    expect(p0.net).toBeCloseTo(p0.owed - 5, 2);
-    expect(pay.rows.reduce((a, r) => a + r.owed, 0)).toBeCloseTo(20, 1);
+    expect(p0.holes).toEqual([1]);
+    expect(p0.owed).toBe(10);
+    expect(p0.net).toBe(5);
+    expect(pay.rows.reduce((a, r) => a + r.owed, 0)).toBe(20);
+    expect(pay.toGold).toBe(0);
     expect(pay.holes[0]).toMatchObject({ hole: 1, winners: ['p0'] });
   });
 });

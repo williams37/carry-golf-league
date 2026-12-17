@@ -26,7 +26,7 @@ function otsu(g) {
   return { t, spread: best / (n * n) };
 }
 /** Cell → black text on white, scaled to SCALE_H tall. Returns null when the cell is flat (no text). */
-function cellBits(c, scaleH = SCALE_H) {
+function cellBits(c, scaleH = SCALE_H, minCol = 0.2) {
   const { t, spread } = otsu(c.g);
   if (spread < 120) return null; // flat colour: empty cell
   let dark = 0; for (const v of c.g) if (v <= t) dark++;
@@ -36,7 +36,7 @@ function cellBits(c, scaleH = SCALE_H) {
   let inkRows = 0, inkCols = 0;
   for (let y = 0; y < c.height; y++) { let k = 0; for (let x = 0; x < c.width; x++) if (isInk(c.g[y * c.width + x])) k++; if (k > 0 && k < c.width * 0.9) inkRows++; }
   for (let x = 0; x < c.width; x++) { let k = 0; for (let y = 0; y < c.height; y++) if (isInk(c.g[y * c.width + x])) k++; if (k > 0 && k < c.height * 0.9) inkCols++; }
-  if (inkRows < c.height * 0.3 || inkCols < c.width * 0.2) return null;
+  if (inkRows < c.height * 0.3 || inkCols < c.width * minCol) return null;
   // bilinear upscale of the grey cell, then threshold: smooth glyph edges (nearest-neighbour turned 5→6, 7→2)
   const H2 = scaleH, s = H2 / c.height, w = Math.round(c.width * s), out = new Uint8Array(w * H2);
   const at = (x, y) => c.g[Math.max(0, Math.min(c.height - 1, y)) * c.width + Math.max(0, Math.min(c.width - 1, x))];
@@ -151,3 +151,131 @@ export async function makeWorker(langPath) {
   await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz ' });
   return w;
 }
+
+// ---------- hole grid: par, stroke index and per-tee yardage (same GreenKeeper template) ----------
+// Hole rows: hole 1 centred at y≈0.270, pitch ≈0.0383 down to hole 18; the TOTAL row at y≈0.958.
+// PAR and INDEX columns sit left of the tee columns. A 9-hole course prints "---" on holes 10–18 (read as empty).
+export const GRID = { y1: 0.2705, pitch: 0.03797, total: 0.958, half: 0.0145, par: [0.090, 0.137], index: [0.156, 0.203] };
+
+const rowY = (img, k) => { const c = k === 'total' ? GRID.total : GRID.y1 + k * GRID.pitch; return [Math.round((c - GRID.half) * img.height), Math.round((c + GRID.half) * img.height)]; };
+function cellAt(img, xa, xb, k, scaleH) {
+  const [y0, y1] = rowY(img, k);
+  return cellBits(crop(img, Math.round(xa * img.width), y0, Math.round(xb * img.width), y1), scaleH, 0.06);
+}
+const teeX = (k) => [GEOM.x0 + GEOM.inset + k * GEOM.pitch, GEOM.x0 + GEOM.inset + k * GEOM.pitch + GEOM.cellW];
+
+/** Stack lines of cells into one PNG: each line is its cells left to right with a wide gap, so each cell reads as one token. */
+function stack(lines, scaleH) {
+  const GAP = Math.round(scaleH * 0.9), PAD = 20, LINE = scaleH + 24;
+  const widths = lines.map((l) => l.reduce((a, b) => a + b.w + GAP, 0));
+  const width = PAD * 2 + Math.max(...widths), height = PAD * 2 + lines.length * LINE;
+  const png = new PNG({ width, height });
+  png.data.fill(255);
+  lines.forEach((l, li) => {
+    let ox = PAD; const oy = PAD + li * LINE;
+    for (const b of l) {
+      for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) { const v = b.px[y * b.w + x], i = ((oy + y) * width + ox + x) * 4; png.data[i] = png.data[i + 1] = png.data[i + 2] = v; }
+      ox += b.w + GAP;
+    }
+  });
+  return PNG.sync.write(png);
+}
+
+/**
+ * Cells of the grid at one glyph size: which holes are printed (9 or 18), the par/index line and one line per tee column
+ * ("NAME y1 y2 … total"). Returns null when the card has no hole rows.
+ */
+export function gridStrips(img, scaleH = SCALE_H) {
+  const holes = [];
+  const par = [], idx = [];
+  for (let k = 0; k < 18; k++) {
+    const p = cellAt(img, GRID.par[0], GRID.par[1], k, scaleH);
+    if (!p) continue;
+    holes.push(k); par.push(p);
+    const s = cellAt(img, GRID.index[0], GRID.index[1], k, scaleH);
+    idx.push(s);
+  }
+  if (holes.length !== 9 && holes.length !== 18) return null;
+  const parTot = cellAt(img, GRID.par[0], GRID.par[1], 'total', scaleH);
+  const tees = [];
+  for (let c = 0; c < GEOM.cols; c++) {
+    const [xa, xb] = teeX(c);
+    if (xb > 0.77) break;
+    const n = cellBits(crop(img, Math.round(xa * img.width), Math.round(GEOM.name[0] * img.height), Math.round(xb * img.width), Math.round(GEOM.name[1] * img.height)), scaleH);
+    if (!n) continue;
+    const ys = holes.map((k) => cellAt(img, xa, xb, k, scaleH));
+    const tot = cellAt(img, xa, xb, 'total', scaleH);
+    if (ys.some((y) => !y) || !tot) continue;
+    tees.push([n, ...ys, tot]);
+  }
+  return { holes, parLine: parTot ? [...par, parTot] : par, idxLine: idx.every(Boolean) ? idx : null, tees };
+}
+
+const nums = (line) => line.trim().split(/\s+/).map((t) => t.replace(/[^0-9]/g, '')).filter((t) => t !== '').map(Number);
+
+/** Validate a par line: n hole pars of 3–6, then the printed total, which must match. */
+export function checkPars(tokens, n) {
+  if (tokens.length !== n + 1) return null;
+  const p = tokens.slice(0, n), tot = tokens[n];
+  if (!p.every((x) => x >= 3 && x <= 6) || p.reduce((a, b) => a + b, 0) !== tot) return null;
+  return p;
+}
+/** Validate stroke indexes: 18 holes → a permutation of 1–18; 9 holes → 9 different values in 1–18. */
+export function checkIndex(tokens, n) {
+  if (tokens.length !== n || !tokens.every((x) => Number.isInteger(x) && x >= 1 && x <= 18)) return null;
+  if (new Set(tokens).size !== n) return null;
+  return tokens;
+}
+/** Validate one tee's yardage line: n holes of 40–750 yards that add up to the printed total. */
+export function checkYards(tokens, n) {
+  if (tokens.length !== n + 1) return null;
+  const y = tokens.slice(0, n), tot = tokens[n];
+  if (!y.every((x) => x >= 40 && x <= 750) || y.reduce((a, b) => a + b, 0) !== tot) return null;
+  return y;
+}
+
+/** One OCR pass of the grid → { holes, par, index, yards: { name: [...] } } with only the parts that validated. */
+async function readGridOnce(worker, img, scaleH) {
+  const g = gridStrips(img, scaleH);
+  if (!g) return null;
+  const n = g.holes.length;
+  const out = { n, par: null, index: null, yards: {} };
+  const lines = [g.parLine, ...(g.idxLine ? [g.idxLine] : [])];
+  const { data } = await worker.recognize(stack(lines, scaleH));
+  for (const l of data.text.split('\n')) {
+    const t = nums(l);
+    if (!out.par) { const p = checkPars(t, n); if (p) { out.par = p; continue; } }
+    if (!out.index) { const s = checkIndex(t, n); if (s) out.index = s; }
+  }
+  if (g.tees.length) {
+    const r = await worker.recognize(stack(g.tees, scaleH));
+    for (const l of r.data.text.split('\n')) {
+      const m = l.trim().match(/^([A-Za-z][A-Za-z0-9]*(?: [A-Za-z][A-Za-z]+)?)\s+(.*)$/);
+      if (!m) continue;
+      const name = m[1].split(' ').map((w) => snapName(TITLE(w.replace(/[^A-Za-z]/g, '')))).join(' ');
+      const y = checkYards(nums(m[2]), n);
+      if (y && !out.yards[name]) out.yards[name] = y;
+    }
+  }
+  return out;
+}
+
+/**
+ * OCR the hole grid of one card. Every part carries its own checksum (pars add up to the printed total, indexes are
+ * all different, yards add up to each tee's total), so a part is kept from the first glyph size where it validates
+ * and dropped if none does: no number beats a wrong number.
+ * → { n: 9|18, par: [..] | null, index: [..] | null, yards: { Blue: [..], ... } }
+ */
+export async function readGrid(worker, buf, img = decode(buf)) {
+  let best = null;
+  const want = gridStrips(img)?.tees.length ?? 0;
+  for (const h of SCALES_GRID) {
+    const r = await readGridOnce(worker, img, h);
+    if (!r) return best;
+    if (!best) best = r;
+    else { best.par ||= r.par; best.index ||= r.index; for (const [k, v] of Object.entries(r.yards)) best.yards[k] ||= v; }
+    if (best.par && best.index && Object.keys(best.yards).length >= want) break; // every part validated
+  }
+  return best;
+}
+export const SCALES_GRID = [64, 48, 96];

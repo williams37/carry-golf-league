@@ -159,7 +159,7 @@ describe('skins', () => {
     const w = { id: 'w1', number: 1, courseId: 'c1', teams: [], subs: {}, scores };
     return [league({ players: rows.length, weeks: [w], settings: { skins: { mode: 'gross', buyIn: 5, ...sk } } }), w];
   };
-  it('outright winners take a skin; ties carry over', () => {
+  it('outright winners take a skin; a tie pays nobody and nothing carries', () => {
     const [lg, w] = mk([
       [-1, 0, 0, 0, 0, 0, 0, 0, 0],
       [0, 0, 0, -1, 0, 0, 0, 0, -1],
@@ -167,29 +167,22 @@ describe('skins', () => {
     ]);
     const s = weekSkins(lg, w);
     expect(s.holes[0]).toMatchObject({ winner: 'p0', units: 1 });
-    expect(s.holes[1]).toMatchObject({ winner: null, carriedOut: true });
-    expect(s.holes[3]).toMatchObject({ winner: 'p1', units: 3, carriedIn: 2 }); // holes 2,3 carried
-    expect(s.holes[8]).toMatchObject({ winner: 'p1', units: 5 }); // 5..8 carried into 9
+    expect(s.holes[1]).toMatchObject({ winner: null, units: 0 });
+    expect(s.holes[1].tied).toHaveLength(3);
+    expect(s.holes[3]).toMatchObject({ winner: 'p1', units: 1 });
+    expect(s.holes[8]).toMatchObject({ winner: 'p1', units: 1 });
     expect(s.pot).toBe(15);
-    expect(s.awardedUnits).toBe(9);
-    expect(s.byKey.p1.units).toBe(8);
-    expect(s.byKey.p1.money).toBeCloseTo(13.33, 2);
+    expect(s.awardedUnits).toBe(3); // only won holes share the pot
+    expect(s.perSkin).toBe(5); // $15 / 3
+    expect(s.byKey.p1).toEqual({ units: 2, money: 10 });
+    expect(s.toGold).toBe(0);
   });
-  it('leftover carry is split on the last hole or left unclaimed', () => {
-    const rows = [[-1, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0]];
-    let [lg, w] = mk(rows, { endCarry: 'split' });
-    let s = weekSkins(lg, w);
-    expect(s.byKey.p0.units).toBe(1 + 4);
-    expect(s.byKey.p1.units).toBe(4);
-    [lg, w] = mk(rows, { endCarry: 'none' });
-    s = weekSkins(lg, w);
-    expect(s.unclaimed).toBe(8);
-    expect(s.byKey.p0.money).toBe(10);
-  });
-  it('carryover off voids tied holes', () => {
-    const [lg, w] = mk([[-1, 0, -1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0]], { carryover: false });
+  it('skins round down to whole dollars; the change goes to the pot of gold', () => {
+    const [lg, w] = mk([[-1, 0, 0, 0, 0, 0, 0, 0, 0], [0, -1, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, -1], [0, 0, 0, 0, 0, 0, 0, 0, 0]], { buyIn: 5 });
     const s = weekSkins(lg, w);
-    expect(s.holes[2]).toMatchObject({ winner: 'p0', units: 1 });
+    expect(s.pot).toBe(20);
+    expect(s.perSkin).toBe(6); // 20 / 3 = 6.67 → 6
+    expect(s.toGold).toBe(2);
   });
   it('net skins apply hole strokes', () => {
     const [lg, w] = mk([[0, 0, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0, 0]], { mode: 'net' });

@@ -121,6 +121,14 @@ export function CourseSheet({ ctx, course, onClose, onSaved }) {
           {c.lib && <small className="muted" style={{ display: 'block', marginTop: 6 }} data-testid="course-source">{c.lib.source === 'estimated' ? 'Estimated from GSPro difficulty. Enter the card\'s rating and slope for fairer handicaps.' : c.lib.source === 'scorecard' ? `From the scorecard: ${c.lib.rating18}/${c.lib.slope18} over 18 (par ${c.lib.par18}), converted to nine holes per WHS.` : 'Rating and slope entered by hand.'} From the GSPro course library (Simulator Golf Tour).</small>}
         </div>
         <TeeBoxes c={c} setC={setC} />
+        {c.lib?.id != null && <button className="btn sm" style={{ justifySelf: 'start' }} data-testid="course-reread" onClick={async () => {
+          try {
+            const m = await import('../lib/courseLibrary.js');
+            const { course: next, changed } = m.refreshFromCard(await m.loadLibrary(), c);
+            if (!changed.length) return toast('Already matches the scorecard (or the card couldn\'t be read)');
+            setC(next); toast(`Updated ${changed.join(', ')} from the scorecard. Check it, then Save.`);
+          } catch { toast('Couldn\'t load the course list'); }
+        }}><Icon name="search" size={15} /> Re-read par & index from the scorecard</button>}
         <div>
           <div className="hole-grid">
             <span className="lab">Hole</span>{c.holes.map((_, i) => <span key={i} className="hd">{i + 1}</span>)}

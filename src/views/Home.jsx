@@ -1,6 +1,6 @@
 import { Icon, Avatar, Sparkline, fmtIdx, money, shortName, Empty } from '../components/ui.jsx';
 import { currentWeek, weekState, standingsWithMovement, indexTrend, fmtDate, finalWeekNumbers } from '../lib/helpers.js';
-import { teamResults, weekHighlights, weekSkins, seasonSkins, sortedWeeks, playerById } from '../lib/golf.js';
+import { teamResults, weekHighlights, weekSkins, seasonSkins, sortedWeeks, playerById, settingsOf } from '../lib/golf.js';
 
 function Arc() {
   return (
@@ -42,7 +42,7 @@ export default function Home({ ctx }) {
   if (lastFinal) {
     const lw = weekState(league, lastFinal, hcp);
     const teams = teamResults(league, lastFinal, lw.ents);
-    recap = { w: lastFinal, ...lw, teams, hl: weekHighlights(league, lastFinal, lw.ents), sk: weekSkins(league, lastFinal, lw.ents) };
+    recap = { w: lastFinal, ...lw, teams, hl: weekHighlights(league, lastFinal, lw.ents), sk: weekSkins(league, lastFinal, lw.ents, { hcp }) };
   }
 
   return (
@@ -50,7 +50,7 @@ export default function Home({ ctx }) {
       {league.isDemo && (
         <div className="banner rise" style={{ marginTop: 6 }}>
           <Icon name="spark" size={20} style={{ color: 'var(--aqua)', flex: 'none' }} />
-          <div className="grow"><b>You're exploring a demo league.</b> <span className="t2">Seven weeks of real scoring math, subs and skins carryovers. Change anything you like.</span></div>
+          <div className="grow"><b>You're exploring a demo league.</b> <span className="t2">Seven weeks of real scoring math, subs, skins and a pot of gold. Change anything you like.</span></div>
           <button className="btn sm" onClick={ctx.openWelcome}>Start mine</button>
         </div>
       )}
@@ -94,7 +94,7 @@ export default function Home({ ctx }) {
       <div className="grid-2" style={{ marginTop: 14 }}>
         <section className="card pad-0 rise rise-1">
           <div className="row spread" style={{ padding: '14px 16px 8px' }}>
-            <div><div className="card-title">Season standings</div><div className="muted" style={{ fontSize: 12.5 }}>{finals.length ? `Through week ${finals[finals.length - 1]} · lowest net wins` : 'No completed weeks yet'}</div></div>
+            <div><div className="card-title">Season standings</div><div className="muted" style={{ fontSize: 12.5 }}>{finals.length ? `Through week ${finals[finals.length - 1]} · lowest ${settingsOf(league).noHandicaps ? 'gross' : 'net'} wins` : 'No completed weeks yet'}</div></div>
             <button className="btn ghost sm" onClick={() => go('table')}>All <Icon name="chev" size={16} /></button>
           </div>
           {!table.length && <p className="muted" style={{ padding: '0 16px 16px', margin: 0, fontSize: 13.5 }}>The table fills in once week 1 is final. Until then, follow the live cards on the Scores tab.</p>}
@@ -138,7 +138,7 @@ export default function Home({ ctx }) {
                   const e = recap.ents.find((x) => x.key === k);
                   return <span key={k} className="chip" style={{ height: 28, fontSize: 12 }}>{shortName(e.name)}{e.isSub && <span className="badge sub" style={{ height: 16 }}>Sub</span>} · {money(v.money)}</span>;
                 })}
-                {!Object.keys(recap.sk.byKey).length && <span className="muted">No skins won, all carried.</span>}
+                {!Object.keys(recap.sk.byKey).length && <span className="muted">Every hole tied: the pot went to the pot of gold.</span>}
               </div>
             </div>
           </section>

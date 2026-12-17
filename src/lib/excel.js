@@ -5,7 +5,7 @@
 import ExcelJS from 'exceljs';
 import {
   computeHandicaps, sortedWeeks, weekEntrants, teamResults, standings, weekSkins, seasonSkins,
-  courseForWeek, settingsOf, isWeekFinal, weekHighlights, skinsPayout, teeSetsOf,
+  courseForWeek, settingsOf, isWeekFinal, weekHighlights, skinsPayout, teeSetsOf, skinsMode, potOfGold, playsGross,
 } from './golf.js';
 
 /** Course name as played that week, with its tee. */
@@ -73,7 +73,9 @@ export async function buildWorkbook(league) {
       ['Skins leader', sSkins[0] ? `${sSkins[0].name}${sSkins[0].isSub ? ' [SUB]' : ''} ($${sSkins[0].money})` : '—'],
       ['Handicap method', `9-hole WHS-style: best N of last 20 differentials after ${Math.max(3, s.minRounds)} rounds; NDB cap`],
       ['Handicap allowance', `${Math.round(s.allowance * 100)}%`],
-      ['Skins', `${s.skins.mode === 'net' ? 'Net' : 'Gross'}, ${s.skins.carryover ? 'carryovers' : 'no carryovers'}, $${s.skins.buyIn}/player`],
+      ['Skins', `${skinsMode(league) === 'net' ? 'Net' : 'Gross'}, no ties (tied holes pay nobody), whole-dollar skins, ${s.skins.buyIn}/player`],
+      ['Pot of gold', `${potOfGold(league, hcp).total}${s.skins.potOfGold?.on && s.skins.potOfGold?.date ? `, pays out the week of ${s.skins.potOfGold.date}` : ''}`],
+      ['Handicaps', playsGross(league) ? 'Off: everything is gross (handicaps still tracked)' : 'On'],
       ['Missed weeks', s.absencePolicy === 'fieldMaxPlus1' ? 'Worst regular net + 1' : s.absencePolicy === 'average' ? 'Own average' : 'Skipped'],
       ['Substitutes', 'Count for their team; excluded from standings; marked SUB'],
     ];
@@ -199,19 +201,19 @@ export async function buildWorkbook(league) {
   // ---------- Skins ----------
   {
     const ws = wb.addWorksheet('Skins', { views: [{ showGridLines: false }] });
-    ws.columns = [{ width: 7 }, { width: 26 }, ...Array(9).fill({ width: 12 }), { width: 10 }, { width: 10 }];
-    titleRows(ws, `Skins · ${s.skins.mode} · ${s.skins.carryover ? 'with carryovers' : 'no carryovers'} · $${s.skins.buyIn}/player`, 'Each hole: winner (skins won). "carry" = tied, rolls to next hole.', 13);
-    header(ws, 3, ['Week', 'Course', ...Array.from({ length: 9 }, (_, i) => `Hole ${i + 1}`), 'Pot', '$/skin']);
+    ws.columns = [{ width: 7 }, { width: 26 }, ...Array(9).fill({ width: 12 }), { width: 10 }, { width: 10 }, { width: 10 }];
+    titleRows(ws, `Skins · ${skinsMode(league)} · no ties · ${s.skins.buyIn}/player`, 'Each hole: outright winner, or "tie" (pays nobody). Pot + any pot of gold splits over won holes, rounded down to whole dollars; change goes to the pot of gold.', 14);
+    header(ws, 3, ['Week', 'Course', ...Array.from({ length: 9 }, (_, i) => `Hole ${i + 1}`), 'Pot', '$/skin', 'To gold']);
     let r = 4;
     for (const w of weeks) {
       const ents = weekEntrants(league, w, hcp);
-      const sk = weekSkins(league, w, ents);
+      const sk = weekSkins(league, w, ents, { hcp });
       const nm = (k) => { const e = ents.find((x) => x.key === k); return e ? e.name.split(' ')[0] + (e.isSub ? ' [SUB]' : '') : ''; };
       const row = ws.getRow(r);
-      row.values = [w.number, playedAs(league, w), ...sk.holes.map((h) => (h.winner ? `${nm(h.winner)} (${h.units})` : h.split ? `split ${h.split.length}` : h.carriedOut ? 'carry' : 'push')), sk.pot, Math.round(sk.unitValue * 100) / 100];
-      body(ws, r, r, 13, { zebra: false });
-      sk.holes.forEach((h, i) => { if (h.winner) { const c = row.getCell(3 + i); c.fill = fill(C.goldPale); c.font = { bold: true }; } else if (h.carriedOut) row.getCell(3 + i).font = { italic: true, color: { argb: C.grey } }; });
-      row.getCell(12).numFmt = '"$"#,##0.00'; row.getCell(13).numFmt = '"$"#,##0.00';
+      row.values = [w.number, playedAs(league, w), ...sk.holes.map((h) => (h.winner ? nm(h.winner) : 'tie')), sk.total, sk.perSkin, sk.toGold];
+      body(ws, r, r, 14, { zebra: false });
+      sk.holes.forEach((h, i) => { if (h.winner) { const c = row.getCell(3 + i); c.fill = fill(C.goldPale); c.font = { bold: true }; } else row.getCell(3 + i).font = { italic: true, color: { argb: C.grey } }; });
+      [12, 13, 14].forEach((k) => (row.getCell(k).numFmt = '"$"#,##0.00'));
       r++;
     }
     r += 1;
@@ -236,7 +238,7 @@ export async function buildWorkbook(league) {
     let r = 4;
     for (const w of weeks) {
       const ents = weekEntrants(league, w, hcp);
-      const sk = weekSkins(league, w, ents);
+      const sk = weekSkins(league, w, ents, { hcp });
       if (!sk.field.length) continue;
       const pay = skinsPayout(league, w, sk);
       for (const x of pay.rows) {

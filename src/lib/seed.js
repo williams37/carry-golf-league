@@ -26,13 +26,13 @@ export function makeCourse(name, pars, sis, difficulty, extra = {}) {
 export function blankLeague(name = 'My League', playerNames = []) {
   return {
     id: uid('lg_'), name, season: String(new Date().getFullYear()), createdAt: Date.now(), version: 1,
-    settings: {}, players: playerNames.map((n, i) => ({ id: uid('p_'), name: n, color: PALETTE[i % PALETTE.length], startIndex: 0, manualIndex: null })),
+    settings: { skins: { mode: 'gross' } }, players: playerNames.map((n, i) => ({ id: uid('p_'), name: n, color: PALETTE[i % PALETTE.length], startIndex: 0, manualIndex: null })),
     courses: [], weeks: [],
   };
 }
 
-/** A rich demo league: 8 players, 7 courses, 6 weeks played (subs + carryovers) and week 7 in progress. */
-export const DEMO_SEED = 348; // picked so the story reads well: close race, a sub cashing skins, long carry chains
+/** A rich demo league: 8 players, 7 courses, 6 weeks played (subs + skins) and week 7 in progress. */
+export const DEMO_SEED = 348; // picked so the story reads well: close race, a sub cashing skins
 export function demoLeague(seed = DEMO_SEED) {
   const r = rng(seed);
   const roster = [
@@ -43,7 +43,7 @@ export function demoLeague(seed = DEMO_SEED) {
   lg.id = 'demo';
   lg.isDemo = true;
   lg.season = 'Winter 2026';
-  lg.settings = { skins: { mode: 'net', carryover: true, buyIn: 5, endCarry: 'split', netAllowance: 1 } };
+  lg.settings = { skins: { mode: 'gross', buyIn: 5, netAllowance: 1, potOfGold: { on: false, date: '' } } };
   lg.players.forEach((p, i) => { p.skill = roster[i][1]; p.id = `p${i + 1}`; }); // stable ids → stable demo
   lg.courses = [
     makeCourse('Pinecrest — Front Nine', [4, 5, 3, 4, 4, 3, 4, 5, 4], [3, 7, 9, 1, 5, 8, 2, 6, 4], 6.4, { tees: 'Blue' }),

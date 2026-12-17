@@ -117,16 +117,23 @@ export const DEFAULT_SETTINGS = {
   includeCrMinusPar: true,
   absencePolicy: 'fieldMaxPlus1', // 'fieldMaxPlus1' | 'average' | 'skip'
   countPending: true, // count scores awaiting commissioner approval
-  skins: { mode: 'net', carryover: true, buyIn: 5, endCarry: 'split', netAllowance: 1 },
+  noHandicaps: false, // play gross everywhere (standings, teams, skins); handicaps keep tracking underneath
+  skins: { mode: 'gross', buyIn: 5, netAllowance: 1, potOfGold: { on: false, date: '' } },
   house: { gimme: 'off', mulligans: 0, puttingMode: 'auto-gimme-8ft' },
 };
 
+/**
+ * New leagues default to gross skins. Leagues created before that change (Dec 2026) that never saved a skins mode
+ * keep playing net, exactly as they always have.
+ */
+export const GROSS_SKINS_SINCE = Date.parse('2026-12-17T00:00:00Z');
 export function settingsOf(league) {
   const s = league.settings || {};
+  const legacyNet = s.skins?.mode == null && !(league.createdAt >= GROSS_SKINS_SINCE);
   return {
     ...DEFAULT_SETTINGS,
     ...s,
-    skins: { ...DEFAULT_SETTINGS.skins, ...(s.skins || {}) },
+    skins: { ...DEFAULT_SETTINGS.skins, ...(legacyNet ? { mode: 'net' } : {}), ...(s.skins || {}), potOfGold: { ...DEFAULT_SETTINGS.skins.potOfGold, ...(s.skins?.potOfGold || {}) } },
     house: { ...DEFAULT_SETTINGS.house, ...(s.house || {}) },
   };
 }
@@ -247,7 +254,8 @@ export function weekEntrants(league, week, hcp = computeHandicaps(league)) {
     // Saved subs play off their own league index (0 until they've built one). Older weeks stored a typed index.
     const index = isSub ? (sub.playerId ? hcp.byWeek[week.id]?.[sub.playerId]?.index ?? 0 : Number(sub.index || 0)) : hcp.byWeek[week.id]?.[p.id]?.index ?? 0;
     const ch = course ? courseHandicap(index, course, settings) : 0;
-    const ph = playingHandicap(ch, settings.allowance);
+    // Without handicaps everything is gross: net = gross. The index and course handicap still show (and keep tracking).
+    const ph = settings.noHandicaps ? 0 : playingHandicap(ch, settings.allowance);
     const rec = week.scores?.[key];
     const holes = rec?.holes || Array(HOLES).fill(null);
     const counted = countedCard(week, key, settings);
@@ -348,56 +356,99 @@ export function standings(league, throughWeek = Infinity, hcp = computeHandicaps
 }
 
 // ---------- skins ----------
+/** Skins and the season standings are gross when the league plays without handicaps (handicaps still track underneath). */
+export const playsGross = (league) => !!settingsOf(league).noHandicaps;
+/** The skins scoring that actually applies: forced gross while the league plays without handicaps. */
+export const skinsMode = (league) => (playsGross(league) ? 'gross' : settingsOf(league).skins.mode);
+
 /**
- * Skins for one week. All entrants with a complete card (regulars and subs) are in.
- * mode 'gross' or 'net' (net uses hole strokes from playing handicap × netAllowance).
- * Ties carry the skin to the next hole when carryover is on; leftover carry after the
- * last hole is split among those tied on the last hole ('split') or left unclaimed.
+ * The pot-of-gold payout week: the first week on or after the commissioner's chosen final date, once they've turned it on.
+ * Returns the week object or null.
  */
-export function weekSkins(league, week, entrants = weekEntrants(league, week)) {
+export function goldWeek(league) {
+  const g = settingsOf(league).skins.potOfGold || {};
+  if (!g.on || !g.date) return null;
+  return sortedWeeks(league).find((w) => String(w.date || '').slice(0, 10) >= g.date) || null;
+}
+
+/**
+ * Skins for one week. Only complete cards that bought in this week are in (regulars and subs alike).
+ * mode 'gross' or 'net' (net uses hole strokes from course handicap × netAllowance).
+ * No ties: a hole pays a skin only to one player with the outright low score. A tied hole pays nobody and nothing carries.
+ * The week's money (buy-ins, plus the whole pot of gold in the payout week) is divided among the holes that were won,
+ * each skin rounded DOWN to whole dollars. The change, or the whole week's money when nobody wins a skin, goes to the pot of gold.
+ * opts.goldIn overrides the pot of gold paid in (used by potOfGold while it walks the season).
+ */
+export function weekSkins(league, week, entrants = weekEntrants(league, week), opts = {}) {
   const settings = settingsOf(league);
   const sk = settings.skins;
+  const mode = skinsMode(league);
   const course = courseForWeek(league, week);
-  // Only complete cards that bought in this week; everyone else still counts for teams and standings.
   const field = entrants.filter((e) => e.complete && inSkins(week, e.key));
   const holes = [];
-  const winnings = {}; // key -> units
-  let carry = 0;
+  const winnings = {}; // key -> skins won
+  const isGold = goldWeek(league)?.id === week.id;
   if (!course || field.length < 2) {
-    return { holes, field, pot: 0, unitValue: 0, awardedUnits: 0, unclaimed: 0, winnings, byKey: {} };
+    // not enough cards yet: nothing is paid or added; the payout week still shows the pot waiting for it
+    const bonus = isGold ? (opts.goldIn ?? goldBefore(league, week, opts.hcp)) : 0;
+    return { holes, field, mode, pot: 0, bonus, total: bonus, perSkin: 0, unitValue: 0, awardedUnits: 0, toGold: 0, isGold, unclaimed: 0, winnings, byKey: {} };
   }
   for (let i = 0; i < HOLES; i++) {
     const h = course.holes[i];
     const scores = field.map((e) => {
-      const strokes = sk.mode === 'net' ? strokesOnHole(roundHalfUp(e.ch * sk.netAllowance), h.si) : 0;
+      const strokes = mode === 'net' ? strokesOnHole(roundHalfUp(e.ch * sk.netAllowance), h.si) : 0;
       return { key: e.key, gross: e.holes[i], score: e.holes[i] - strokes, dot: strokes };
     });
     const low = Math.min(...scores.map((s) => s.score));
     const lows = scores.filter((s) => s.score === low);
-    const units = 1 + carry;
     if (lows.length === 1) {
-      holes.push({ hole: i + 1, par: h.par, low, winner: lows[0].key, units, carriedIn: carry, scores });
-      winnings[lows[0].key] = (winnings[lows[0].key] || 0) + units;
-      carry = 0;
+      holes.push({ hole: i + 1, par: h.par, low, winner: lows[0].key, units: 1, scores });
+      winnings[lows[0].key] = (winnings[lows[0].key] || 0) + 1;
     } else {
-      const last = i === HOLES - 1;
-      if (last && sk.carryover && sk.endCarry === 'split') {
-        const share = units / lows.length;
-        lows.forEach((l) => (winnings[l.key] = (winnings[l.key] || 0) + share));
-        holes.push({ hole: i + 1, par: h.par, low, winner: null, split: lows.map((l) => l.key), units, carriedIn: carry, scores });
-        carry = 0;
-      } else {
-        holes.push({ hole: i + 1, par: h.par, low, winner: null, tied: lows.map((l) => l.key), units, carriedIn: carry, scores, carriedOut: sk.carryover });
-        carry = sk.carryover ? units : 0;
-      }
+      holes.push({ hole: i + 1, par: h.par, low, winner: null, tied: lows.map((l) => l.key), units: 0, scores });
     }
   }
-  const awardedUnits = sum(Object.values(winnings));
+  const won = holes.filter((h) => h.winner).length;
   const pot = (Number(sk.buyIn) || 0) * field.length;
-  const unitValue = awardedUnits ? pot / awardedUnits : 0;
+  const bonus = isGold ? (opts.goldIn ?? goldBefore(league, week, opts.hcp)) : 0;
+  const total = pot + bonus;
+  const perSkin = won ? Math.floor(total / won) : 0;
+  const toGold = Math.round((total - perSkin * won) * 100) / 100;
   const byKey = {};
-  for (const [k, u] of Object.entries(winnings)) byKey[k] = { units: u, money: Math.round(u * unitValue * 100) / 100 };
-  return { holes, field, pot, unitValue, awardedUnits, unclaimed: carry, winnings, byKey };
+  for (const [k, u] of Object.entries(winnings)) byKey[k] = { units: u, money: u * perSkin };
+  return { holes, field, mode, pot, bonus, total, perSkin, unitValue: perSkin, awardedUnits: won, toGold, isGold, unclaimed: 0, winnings, byKey };
+}
+
+/**
+ * The season's pot of gold, walked week by week. Only final weeks feed it (a live week's change is provisional).
+ * In the payout week the whole pot is added to that week's skins; the change from that payout starts the next pot.
+ * If nobody wins a skin in the payout week, the pot simply keeps growing.
+ * → { total, weeks: [{ weekId, number, added, paidOut, after }], payoutWeek, paidOut }
+ */
+export function potOfGold(league, hcp = computeHandicaps(league), { before = Infinity } = {}) {
+  const gw = goldWeek(league);
+  let total = 0, paidOut = 0;
+  const weeks = [];
+  for (const w of sortedWeeks(league)) {
+    if (w.number >= before) break;
+    const ents = weekEntrants(league, w, hcp);
+    if (!isWeekFinal(w, ents)) continue;
+    const isGold = gw?.id === w.id;
+    const s = weekSkins(league, w, ents, { goldIn: isGold ? total : 0 });
+    let paid = 0;
+    if (isGold) {
+      // the week's skins took the whole pot in: it's either paid out, or (nobody won) it comes back inside toGold
+      if (s.awardedUnits > 0) { paid = total; paidOut += paid; }
+      if (s.field.length >= 2) total = 0;
+    }
+    total = Math.round((total + s.toGold) * 100) / 100;
+    weeks.push({ weekId: w.id, number: w.number, added: s.toGold - (isGold && !s.awardedUnits ? s.bonus : 0), paidOut: paid, after: total });
+  }
+  return { total, weeks, payoutWeek: gw, paidOut };
+}
+/** Pot of gold built up before a given week. */
+export function goldBefore(league, week, hcp) {
+  return potOfGold(league, hcp || computeHandicaps(league), { before: week.number }).total;
 }
 
 /** Season skins totals. Subs are included (labeled) because they won real money. */
@@ -406,7 +457,7 @@ export function seasonSkins(league, hcp = computeHandicaps(league)) {
   for (const w of sortedWeeks(league)) {
     const ents = weekEntrants(league, w, hcp);
     if (!isWeekFinal(w, ents)) continue; // live week skins are provisional
-    const s = weekSkins(league, w, ents);
+    const s = weekSkins(league, w, ents, { hcp });
     for (const [k, v] of Object.entries(s.byKey)) {
       const e = ents.find((x) => x.key === k);
       const id = e.isSub ? e.subPlayerId || `${k}@${w.id}` : k;
@@ -420,24 +471,21 @@ export function seasonSkins(league, hcp = computeHandicaps(league)) {
 }
 
 /**
- * Settle-up for one week of skins: who won which holes and what each player in the pot is owed.
- * `owed` is the cash they collect; `net` is that minus their buy-in. If nobody won a skin, buy-ins go back.
+ * Settle-up for one week of skins: who won which holes and what each player in the pot collects.
+ * owed is whole dollars; net is that minus their buy-in. Change and unwon weeks go to the pot of gold (toGold).
  */
 export function skinsPayout(league, week, sk) {
   const buyIn = Number(settingsOf(league).skins.buyIn) || 0;
-  const refund = sk.field.length >= 2 && sk.awardedUnits === 0;
   const r2 = (x) => Math.round(x * 100) / 100;
   const rows = sk.field.map((e) => {
     const w = sk.byKey[e.key];
-    const owed = refund ? buyIn : w?.money || 0;
-    const holes = sk.holes.filter((h) => h.winner === e.key || h.split?.includes(e.key)).map((h) => h.hole);
+    const owed = w?.money || 0;
+    const holes = sk.holes.filter((h) => h.winner === e.key).map((h) => h.hole);
     return { key: e.key, name: e.name, color: e.color, isSub: e.isSub, units: w?.units || 0, holes, paid: buyIn, owed: r2(owed), net: r2(owed - buyIn) };
   }).sort((a, b) => b.owed - a.owed || a.name.localeCompare(b.name));
-  const holes = sk.holes.filter((h) => h.winner || h.split).map((h) => ({
-    hole: h.hole, units: h.units, carriedIn: h.carriedIn, winners: h.winner ? [h.winner] : h.split,
-    value: r2((h.units * sk.unitValue) / (h.winner ? 1 : h.split.length)),
-  }));
-  return { buyIn, pot: sk.pot, perSkin: r2(sk.unitValue), refund, rows, holes };
+  const holes = sk.holes.filter((h) => h.winner).map((h) => ({ hole: h.hole, units: 1, winners: [h.winner], value: sk.perSkin }));
+  const noWinner = sk.field.length >= 2 && sk.awardedUnits === 0;
+  return { buyIn, pot: sk.pot, bonus: sk.bonus || 0, total: sk.total ?? sk.pot, perSkin: sk.perSkin, toGold: sk.toGold || 0, noWinner, refund: false, rows, holes };
 }
 
 // ---------- seasons ----------

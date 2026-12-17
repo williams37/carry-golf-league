@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Icon, Avatar, shortName, money, Empty, nick } from '../components/ui.jsx';
 import { weekState } from '../lib/helpers.js';
-import { weekSkins, seasonSkins, settingsOf, skinsPayout } from '../lib/golf.js';
+import { weekSkins, seasonSkins, settingsOf, skinsPayout, potOfGold, skinsMode } from '../lib/golf.js';
+import { fmtDate } from '../lib/helpers.js';
 
 export function CarryTrack({ skins, ents, big }) {
   const name = (k) => { const e = ents.find((x) => x.key === k); return e ? nick(e.name) : ''; };
@@ -40,6 +41,44 @@ export function CarryTrack({ skins, ents, big }) {
   );
 }
 
+// Coin pile in the pot's mouth, bottom row first, so the pile grows as the pot does.
+const PILE = [[60, 46], [42, 46], [78, 46], [26, 47], [94, 47], [51, 40], [69, 40], [35, 41], [85, 41], [60, 34], [44, 35], [76, 35], [52, 28], [68, 28], [60, 22]];
+/** The season's pot of gold: a pot that fills with coins as the change and unwon weeks pile up. */
+export function PotOfGold({ pot, buyIn = 5, compact }) {
+  const fill = Math.min(1, pot.total / Math.max(40, buyIn * 30)); // looks full around a big week's worth
+  const coins = pot.total > 0 ? Math.min(PILE.length, 3 + Math.round(fill * (PILE.length - 3))) : 0;
+  const gw = pot.payoutWeek;
+  const paid = pot.paidOut > 0;
+  return (
+    <section className={`card gold-card rise${compact ? ' compact' : ''}`} data-testid="pot-of-gold">
+      <svg className="gold-pot" viewBox="0 0 120 110" aria-hidden="true">
+        <defs>
+          <linearGradient id="potg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#3b3f46" /><stop offset="1" stopColor="#15171b" /></linearGradient>
+          <radialGradient id="coing" cx=".4" cy=".35" r=".7"><stop offset="0" stopColor="#fff3b0" /><stop offset=".55" stopColor="#f5c542" /><stop offset="1" stopColor="#b8860b" /></radialGradient>
+        </defs>
+        <path d="M14 46 Q60 38 106 46 L100 54 Q112 92 84 102 L36 102 Q8 92 20 54 Z" fill="url(#potg)" stroke="#000" strokeOpacity=".35" />
+        <ellipse cx="60" cy="47" rx="46" ry="7" fill="#0d0e10" opacity=".55" />
+        {PILE.slice(0, coins).map(([cx, cy], i) => <ellipse key={i} className="gold-coin" style={{ animationDelay: `${i * 0.05}s` }} cx={cx} cy={cy} rx="10" ry="5.5" fill="url(#coing)" stroke="#9a7209" strokeWidth=".8" />)}
+        <path d="M22 62 Q60 70 98 62" stroke="#f5c542" strokeOpacity=".35" strokeWidth="2" fill="none" />
+        <rect x="30" y="100" width="10" height="7" rx="2" fill="#15171b" /><rect x="80" y="100" width="10" height="7" rx="2" fill="#15171b" />
+      </svg>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="eyebrow" style={{ color: 'var(--gold)' }}>Pot of gold</div>
+        <div className="display num gold-total">{money(pot.total)}</div>
+        <div className="muted" style={{ fontSize: 12.5 }}>
+          {gw ? <>Pays out in <b>week {gw.number}</b>{gw.date ? ` (${fmtDate(gw.date, { month: 'short', day: 'numeric' })})` : ''} skins.</> : 'Grows all season from skins change and weeks nobody wins. The commissioner picks the final week.'}
+          {paid && <> Paid out {money(pot.paidOut)} so far.</>}
+        </div>
+        {!compact && pot.weeks.some((w) => w.added || w.paidOut) && (
+          <div className="row wrap" style={{ gap: 5, marginTop: 8 }}>
+            {pot.weeks.filter((w) => w.added || w.paidOut).map((w) => <span key={w.weekId} className="chip gold-chip">W{w.number} {w.paidOut ? `paid ${money(w.paidOut)}` : `+${money(w.added)}`}</span>)}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export default function Skins({ ctx }) {
   const { league, derived, go } = ctx;
   const weeks = derived.weeks;
@@ -48,11 +87,13 @@ export default function Skins({ ctx }) {
     return (finals[finals.length - 1] || weeks[weeks.length - 1])?.id;
   });
   const s = settingsOf(league).skins;
+  const mode = skinsMode(league);
   const season = seasonSkins(league, derived.hcp);
+  const gold = potOfGold(league, derived.hcp);
   const week = weeks.find((w) => w.id === wid);
-  if (!week) return <><div className="page-head"><h1 className="page-title">Skins</h1></div><Empty icon="coin" title="No skins yet">Skins appear once two or more players post full cards in a week.</Empty></>;
+  if (!week) return <><div className="page-head"><h1 className="page-title">Skins</h1></div><PotOfGold pot={gold} buyIn={s.buyIn} compact /><Empty icon="coin" title="No skins yet">Skins appear once two or more players post full cards in a week.</Empty></>;
   const st = weekState(league, week, derived.hcp);
-  const sk = weekSkins(league, week, st.ents);
+  const sk = weekSkins(league, week, st.ents, { hcp: derived.hcp });
   const max = Math.max(1, ...season.map((t) => t.money));
   const pay = skinsPayout(league, week, sk);
   const sitting = st.ents.filter((e) => !e.out && !e.skins);
@@ -61,9 +102,10 @@ export default function Skins({ ctx }) {
   return (
     <>
       <div className="page-head">
-        <div><div className="eyebrow">{s.mode === 'net' ? 'Net' : 'Gross'} skins · {s.carryover ? 'carryovers on' : 'no carryovers'} · ${s.buyIn}/player</div><h1 className="page-title">Skins</h1></div>
+        <div><div className="eyebrow">{mode === 'net' ? 'Net' : 'Gross'} skins · no ties · ${s.buyIn}/player</div><h1 className="page-title">Skins</h1></div>
         {ctx.isCommissioner && <button className="icon-btn" aria-label="Skins settings" onClick={() => go('league')}><Icon name="gear" size={18} /></button>}
       </div>
+      <PotOfGold pot={gold} buyIn={s.buyIn} />
       <div className="chips">
         {weeks.map((w) => <button key={w.id} className={`chip ${w.id === wid ? 'on' : ''}`} onClick={() => setWid(w.id)}>Week {w.number}</button>)}
       </div>
@@ -73,12 +115,14 @@ export default function Skins({ ctx }) {
           <div><div className="card-title">{st.course?.name}</div><div className="muted" style={{ fontSize: 12.5 }}>{sk.field.length} in the pot{!st.final && ' · provisional, week is live'}</div></div>
           <div className="row" style={{ gap: 18 }}>
             <div className="stat"><div className="v num">{money(sk.pot)}</div><div className="k">Pot</div></div>
-            <div className="stat"><div className="v num">{Math.round(sk.awardedUnits * 10) / 10}</div><div className="k">Skins</div></div>
+            {sk.bonus > 0 && <div className="stat"><div className="v num" style={{ color: 'var(--gold)' }}>+{money(sk.bonus)}</div><div className="k">Gold</div></div>}
+            <div className="stat"><div className="v num">{sk.awardedUnits}</div><div className="k">Skins</div></div>
             <div className="stat"><div className="v num">{sk.unitValue ? money(sk.unitValue) : '–'}</div><div className="k">Per skin</div></div>
           </div>
         </div>
         {sk.holes.length ? <CarryTrack skins={sk} ents={st.ents} /> : <p className="muted">Waiting for at least two complete cards.</p>}
-        {sk.unclaimed > 0 && <div className="banner warn" style={{ marginTop: 10 }}><Icon name="info" size={18} />{sk.unclaimed} skin{sk.unclaimed > 1 ? 's' : ''} left unclaimed after the 9th.</div>}
+        {sk.isGold && <div className="banner" style={{ marginTop: 10 }}><Icon name="coin" size={18} />Pot of gold week: {money(sk.bonus)} joins this week's skins.</div>}
+        {sk.holes.length > 0 && sk.awardedUnits === 0 && <div className="banner warn" style={{ marginTop: 10 }}><Icon name="info" size={18} />Every hole tied, so nobody wins a skin. This week's {money(sk.total)} goes into the pot of gold.</div>}
       </section>
 
       {sk.holes.length > 0 && (
@@ -93,11 +137,11 @@ export default function Skins({ ctx }) {
                     <td><span className="row" style={{ gap: 6 }}><span className="ellipsis" style={{ maxWidth: 120, fontWeight: 600 }}>{shortName(e.name)}</span>{e.isSub && <span className="badge sub">Sub</span>}</span></td>
                     {sk.holes.map((h) => {
                       const sc = h.scores.find((x) => x.key === e.key);
-                      const win = h.winner === e.key || h.split?.includes(e.key);
+                      const win = h.winner === e.key;
                       const low = sc.score === h.low;
                       return (
                         <td key={h.hole} className="c" style={{ fontWeight: win ? 800 : 500, color: win ? 'var(--gold)' : low ? 'var(--text)' : 'var(--muted)' }}>
-                          {sc.gross}{sc.dot > 0 && s.mode === 'net' && <sup style={{ color: 'var(--aqua)' }}>{'•'.repeat(sc.dot)}</sup>}
+                          {sc.gross}{sc.dot > 0 && mode === 'net' && <sup style={{ color: 'var(--aqua)' }}>{'•'.repeat(sc.dot)}</sup>}
                         </td>
                       );
                     })}
@@ -107,19 +151,19 @@ export default function Skins({ ctx }) {
               </tbody>
             </table>
           </div>
-          {s.mode === 'net' && <p className="muted" style={{ fontSize: 12 }}>Gross scores shown. Each • is a handicap stroke on that hole; the lowest net score wins the skin.</p>}
+          {mode === 'net' && <p className="muted" style={{ fontSize: 12 }}>Gross scores shown. Each • is a handicap stroke on that hole; the lowest net score wins the skin.</p>}
         </>
       )}
 
       <div className="h2">Settle up · week {week.number}</div>
       <section className="card rise" data-testid="skins-payout">
         <div className="row spread wrap" style={{ gap: 8 }}>
-          <div className="muted" style={{ fontSize: 12.5 }}>{pay.rows.length} bought in at {money(pay.buyIn)} · {money(pay.pot)} pot{pay.perSkin ? ` · ${money(pay.perSkin)} a skin` : ''}{!st.final && ' · provisional until the week is final'}</div>
-          {pay.refund && <span className="badge pending">No skins won · buy-ins back</span>}
+          <div className="muted" style={{ fontSize: 12.5 }}>{pay.rows.length} bought in at {money(pay.buyIn)} · {money(pay.pot)} pot{pay.bonus ? ` + ${money(pay.bonus)} gold` : ''}{pay.perSkin ? ` · ${money(pay.perSkin)} a skin` : ''}{!st.final && ' · provisional until the week is final'}</div>
+          {pay.toGold > 0 && <span className="badge gold" data-testid="to-gold">{money(pay.toGold)} to the pot of gold</span>}
         </div>
         {pay.holes.length > 0 && (
           <div className="row wrap" style={{ gap: 6, marginTop: 10 }}>
-            {pay.holes.map((h) => <span key={h.hole} className="chip" style={{ height: 28, fontSize: 12 }}><b>#{h.hole}</b> {h.winners.map(nm).join(' & ')}{h.units > 1 ? ` ×${h.units}` : ''} · {money(h.value)}{h.winners.length > 1 ? ' each' : ''}</span>)}
+            {pay.holes.map((h) => <span key={h.hole} className="chip" style={{ height: 28, fontSize: 12 }}><b>#{h.hole}</b> {h.winners.map(nm).join(' & ')} · {money(h.value)}</span>)}
           </div>
         )}
         {pay.rows.length ? (

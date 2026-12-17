@@ -23,7 +23,7 @@ A mobile-first web app for a weekly indoor (GSPro) league. Players sign in, clai
 | **Handicaps** | WHS-style 9-hole league index: starts at 0 (or a set value), calculated after 4 rounds, updated weekly, net-double-bogey capped, every number explained |
 | **Teams** | Rotating 2-player teams. Auto-rotate avoids repeat partners (a full round-robin: 7 weeks with 8 players) and then balances handicaps. Tap two players to swap them |
 | **Standings** | Lowest cumulative net, regulars only, fair absence handling, season-replay scrubber with animated reordering |
-| **Skins** | Gross or net, carryovers, buy-in pot and payouts, carry-chain visualization, season money |
+| **Skins** | Gross (default) or net, no-tie skins, whole-dollar payouts, a season-long pot of gold that pays out in the final week, season money |
 | **Subs** | One-off substitutes with a temporary index. They count for the team, can win skins, never appear in standings, and are labeled SUB everywhere |
 | **Excel** | One-click formatted workbook: Summary, Players, Courses, Weekly Results, Individual Standings, Team Results, Skins |
 | **Email** | Next to every Excel button. On phones and Windows Chrome/Edge it opens the share sheet with the workbook attached. Elsewhere it downloads the file and opens your email app with the subject and a summary (leader, week winners, skins) filled in. Commissioners of cloud leagues can pick recipients from the members |
@@ -144,7 +144,9 @@ VITE_SUPABASE_URL=… VITE_SUPABASE_ANON_KEY=… E2E_PW=… node scripts/photo-c
 * **Course handicap** = Index × Slope/113 + (Rating − Par). **Playing handicap** = CH × allowance (default 100%). Strokes go by stroke index. Plus handicaps give strokes back on the easiest holes.
 * **GSPro difficulty → slope**: `slope = 55 + 10 × difficulty`, a linear map onto the official 55–155 range, so 5.8 ≈ 113 (standard). Rating defaults to `par + (slope − 113)/13`. Real ratings always override both.
 * **Standings**: a week counts when every card is in or the commissioner closes it. Missed weeks score the field's worst regular net + 1 by default (or your own average, or skipped).
-* **Skins**: ties carry over. Anything still carrying after the 9th is split among those tied there (or left unclaimed). Pot = buy-in × players, divided by skins won.
+* **Skins**: only players who paid in play. A hole pays a skin only to an outright low score; a tie pays nobody and nothing carries. Pot = buy-in × players in, divided over the holes that were won, each skin rounded down to whole dollars. The change (or the whole pot when every hole ties) goes into the **pot of gold**, which grows all season and pays out in the skins of the final week the commissioner picks in League settings.
+* **Play without handicaps** (League settings): standings, team results and skins all go gross. Handicaps keep tracking underneath, so switching back loses nothing.
+* **Scorecards**: the weekly sync (`scripts/sync-tees.mjs`) OCRs each Simulator Golf Tour scorecard for per-tee rating/slope, each tee's yardage, and hole-by-hole par and stroke index. Every part is checksummed against the card's printed totals (pars and yards add up to TOTAL, indexes are all different) and dropped rather than guessed when it doesn't validate.
 
 Official WHS (2024+) turns 9-hole rounds into 18-hole differentials using an unpublished "expected score" curve. Carry keeps everything on the 9-hole scale, which is self-consistent for a 9-hole-only league. It is a league handicap, not an official Handicap Index.
 

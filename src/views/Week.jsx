@@ -10,6 +10,25 @@ import { money } from '../components/ui.jsx';
 import { teeColor } from './teeColor.js';
 const CoursePicker = lazy(() => import('./CoursePicker.jsx'));
 
+/**
+ * Yardage per tee for a league course: saved with each tee when it came from the library, otherwise looked up in the
+ * GSPro library by the course's library id and nine (so courses saved before yardages existed show them too).
+ */
+export function useTeeYards(course) {
+  const saved = Object.fromEntries(teeSetsOf(course).filter((t) => t.yards).map((t) => [t.name, t.yards]));
+  const need = course?.lib?.id != null && teeSetsOf(course).some((t) => !t.yards);
+  const [lib, setLib] = useState({});
+  useEffect(() => {
+    if (!need) return;
+    let live = true;
+    import('../lib/courseLibrary.js').then((m) => m.loadLibrary().then((l) => live && setLib(m.libraryYards(l, course)))).catch(() => {});
+    return () => { live = false; };
+  }, [course?.id, need]); // eslint-disable-line
+  return { ...lib, ...saved };
+}
+/** Tee dropdown label: the nine's yardage leads (what you pick a tee by); rating / slope follow for handicaps. */
+export const teeLabel = (t, yards) => (yards ? `${t.name} · ${Number(yards).toLocaleString()} yds  (${t.rating}/${t.slope})` : `${t.name} · ${t.rating}/${t.slope}`);
+
 const TEAM_NAMES = ['Team 1', 'Team 2', 'Team 3', 'Team 4', 'Team 5', 'Team 6'];
 
 export default function Week({ ctx }) {
@@ -22,6 +41,7 @@ export default function Week({ ctx }) {
   const [editCourse, setEditCourse] = useState(null);
   const [editWeek, setEditWeek] = useState(null);
   const [editTeams, setEditTeams] = useState(false);
+  const yards = useTeeYards(week ? courseById(league, week.courseId) : null);
 
   if (!week) {
     return (
@@ -99,8 +119,8 @@ export default function Week({ ctx }) {
                 <label className="field" style={{ minWidth: 220, margin: 0 }}><span>Tees this week</span>
                   {tees.length ? (
                     <select className="input" value={week.tee && tees.some((t) => t.name === week.tee) ? week.tee : ''} onChange={(e) => setTee(e.target.value)} data-testid="week-tee">
-                      <option value="">Course default{baseCourse?.tees ? ` (${baseCourse.tees})` : ''} · {baseCourse?.rating}/{baseCourse?.slope}</option>
-                      {tees.map((t) => <option key={t.name} value={t.name}>{t.name} · {t.rating}/{t.slope}</option>)}
+                      <option value="">Course default{baseCourse?.tees ? ` (${baseCourse.tees}${yards[baseCourse.tees] ? ` · ${Number(yards[baseCourse.tees]).toLocaleString()} yds` : ''})` : ''} · {baseCourse?.rating}/{baseCourse?.slope}</option>
+                      {tees.map((t) => <option key={t.name} value={t.name}>{teeLabel(t, yards[t.name])}</option>)}
                     </select>
                   ) : (
                     <button className="btn sm" style={{ justifySelf: 'start' }} onClick={() => setEditCourse(structuredClone(baseCourse))} data-testid="week-add-tees"><Icon name="plus" size={15} /> Add tee boxes</button>
@@ -138,7 +158,7 @@ export default function Week({ ctx }) {
       )}
 
       <div className="row spread wrap" style={{ marginTop: 6 }}>
-        <div className="h2" style={{ margin: '18px 0 8px' }}>Teams · lowest combined net wins</div>
+        <div className="h2" style={{ margin: '18px 0 8px' }}>Teams · lowest combined {settingsOf(league).noHandicaps ? 'gross' : 'net'} wins</div>
         <div className="row wrap" style={{ gap: 6 }} data-testid="skins-summary">
           <span className="muted" style={{ fontSize: 12.5 }}><Icon name="coin" size={14} style={{ verticalAlign: '-2px', color: 'var(--gold)' }} /> Skins: <b className="t2">{skinsCount}</b> in · {money(buyIn * skinsCount)} pot</span>
           {isCommissioner && <><button className="btn xs ghost" onClick={() => setAllSkins(true)}>All in</button><button className="btn xs ghost" onClick={() => setAllSkins(false)}>Clear</button></>}
@@ -153,10 +173,10 @@ export default function Week({ ctx }) {
               {t.winner && <span className="badge win">Week winner</span>}
               {t.place && !t.winner && <span className="muted" style={{ fontSize: 12 }}>#{t.place}</span>}
               {t.short && <span className="badge out">Short-handed</span>}
-              <span className="team-net num">{t.net ?? '–'}<span className="muted" style={{ fontSize: 11, fontFamily: 'var(--font)', marginLeft: 4 }}>net</span></span>
+              <span className="team-net num">{t.net ?? '–'}<span className="muted" style={{ fontSize: 11, fontFamily: 'var(--font)', marginLeft: 4 }}>{settingsOf(league).noHandicaps ? 'gross' : 'net'}</span></span>
             </div>
             {t.members.map((e) => (
-              <Entrant key={e.key} e={e} course={course} skins={skinHoles[e.key] || []} me={e.regularId === myPlayerId && !e.isSub}
+              <Entrant gross={!!settingsOf(league).noHandicaps} key={e.key} e={e} course={course} skins={skinHoles[e.key] || []} me={e.regularId === myPlayerId && !e.isSub}
                 canEdit={canEditScore(e.key)} isCommissioner={isCommissioner} onSkins={() => toggleSkins(e)}
                 onPad={() => openPad(e)} onSub={() => setSubFor(e)} photoUrl={photoUrl} onPhoto={() => setViewPhoto(e)}
                 onApprove={() => { setScore(week.id, e.key, e.holes, 'approved'); toast('Card approved'); }} />
@@ -184,7 +204,7 @@ export default function Week({ ctx }) {
   );
 }
 
-function Entrant({ e, course, skins, me, canEdit, isCommissioner, onPad, onSub, onApprove, onPhoto, photoUrl, onSkins }) {
+function Entrant({ e, course, skins, gross, me, canEdit, isCommissioner, onPad, onSub, onApprove, onPhoto, photoUrl, onSkins }) {
   const strokes = course.holes.map((h) => strokesOnHole(e.ph, h.si));
   if (e.out) {
     return (
@@ -216,7 +236,7 @@ function Entrant({ e, course, skins, me, canEdit, isCommissioner, onPad, onSub, 
       </div>
       <div className="score">
         <div className="g num">{e.gross ?? (e.entered ? e.holes.filter((x) => x > 0).reduce((a, b) => a + b, 0) : '–')}</div>
-        <div className="n num">{e.net != null ? `net ${e.net}` : e.entered ? 'thru ' + e.entered : 'no card'}</div>
+        <div className="n num">{e.net != null ? (gross ? `gross ${e.gross}` : `net ${e.net}`) : e.entered ? 'thru ' + e.entered : 'no card'}</div>
       </div>
       <div className="holes"><Strip holes={e.holes} course={course} skins={skins} strokes={strokes} /></div>
       <div className="acts">
@@ -313,6 +333,7 @@ function WeekSheet({ ctx, week, onClose }) {
   const [find, setFind] = useState(false);
   const [editCourse, setEditCourse] = useState(null);
   useEffect(() => setF(week ? { date: week.date, courseId: week.courseId, tee: week.tee || '' } : null), [week?.id]); // eslint-disable-line
+  const sheetYards = useTeeYards(f ? league.courses.find((x) => x.id === f.courseId) : null);
   if (!week || !f) return null;
   const del = () => {
     if (!confirm(`Delete week ${week.number} and all its scores?`)) return;
@@ -336,9 +357,9 @@ function WeekSheet({ ctx, week, onClose }) {
           return ts.length ? (
             <label className="field"><span>Tees</span>
               <select className="input" value={ts.some((t) => t.name === f.tee) ? f.tee : ''} onChange={(e) => setF({ ...f, tee: e.target.value })} data-testid="weeksheet-tee">
-                <option value="">{c.tees ? `${c.tees} (course default)` : 'Course default'} · {c.rating}/{c.slope}</option>
-                {ts.map((t) => <option key={t.name} value={t.name}>{t.name} · {t.rating}/{t.slope}</option>)}
-              </select><small>Sets this week's rating and slope. The course itself isn't changed.</small></label>
+                <option value="">{c.tees ? `${c.tees} (course default${sheetYards[c.tees] ? ` · ${Number(sheetYards[c.tees]).toLocaleString()} yds` : ''})` : 'Course default'} · {c.rating}/{c.slope}</option>
+                {ts.map((t) => <option key={t.name} value={t.name}>{teeLabel(t, sheetYards[t.name])}</option>)}
+              </select><small>Yardage is this nine from the scorecard. The tee sets this week's rating and slope; the course itself isn't changed.</small></label>
           ) : <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>No tee boxes saved for this course. Add them in Courses to pick a tee per week.</p>;
         })()}
         <button className="btn sm" style={{ justifySelf: 'start' }} onClick={() => setFind(true)} data-testid="week-find-course"><Icon name="search" size={15} /> Find a GSPro course</button>

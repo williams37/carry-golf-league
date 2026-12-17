@@ -90,7 +90,7 @@ function Individual({ ctx }) {
           ))}
         </div>
       </section>
-      <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>Lowest cumulative net wins. Regulars only; subs never appear here. Live weeks don't count until final. Absences: {ABSENCE[s.absencePolicy]}.</p>
+      <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>Lowest cumulative {s.noHandicaps ? 'gross (playing without handicaps)' : 'net'} wins. Regulars only; subs never appear here. Live weeks don't count until final. Absences: {ABSENCE[s.absencePolicy]}.</p>
     </>
   );
 }

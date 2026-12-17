@@ -3,7 +3,7 @@
  * the email subject, the workbook filename, and a mailto: URL.
  * No DOM here, so it is unit-tested (tests/share.test.js).
  */
-import { computeHandicaps, sortedWeeks, weekEntrants, teamResults, weekSkins, standings, isWeekFinal, courseForWeek } from './golf.js';
+import { computeHandicaps, sortedWeeks, weekEntrants, teamResults, weekSkins, standings, isWeekFinal, courseForWeek, playsGross } from './golf.js';
 
 const shortName = (name = '') => { // same as ui.jsx (kept DOM-free here)
   const clean = name.replace(/".*?"\s*/g, '');
@@ -48,16 +48,16 @@ export function leagueSummary(league) {
   const winners = teamResults(league, week, ents).filter((t) => t.winner);
   if (winners.length) {
     facts.winners = winners.map((t) => t.members.map((m) => shortName(m.name)).join(' & '));
-    lines.push(`Week ${n} ${winners.length > 1 ? 'co-winners' : 'winners'}: ${facts.winners.join(' / ')} (${winners[0].net} net)`);
+    lines.push(`Week ${n} ${winners.length > 1 ? 'co-winners' : 'winners'}: ${facts.winners.join(' / ')} (${winners[0].net} ${playsGross(league) ? 'gross' : 'net'})`);
   }
-  const sk = weekSkins(league, week, ents);
+  const sk = weekSkins(league, week, ents, { hcp });
   const won = Object.entries(sk.byKey).map(([k, v]) => ({ name: shortName(ents.find((e) => e.key === k)?.name || k), ...v }))
     .sort((a, b) => b.units - a.units || b.money - a.money);
   facts.skins = won;
   if (won.length) {
     const fmt = (u) => (Number.isInteger(u) ? u : u.toFixed(1));
-    lines.push(`Skins: ${won.map((w) => `${w.name} ${fmt(w.units)}${sk.pot ? ` (${money(w.money)})` : ''}`).join(', ')}${sk.unclaimed ? ` · ${sk.unclaimed} unclaimed` : ''}`);
-  } else if (sk.field.length >= 2) lines.push('Skins: none won (all carried)');
+    lines.push(`Skins: ${won.map((w) => `${w.name} ${fmt(w.units)}${sk.total ? ` (${money(w.money)})` : ''}`).join(', ')}${sk.toGold ? ` · ${money(sk.toGold)} to the pot of gold` : ''}`);
+  } else if (sk.field.length >= 2) lines.push(`Skins: every hole tied, ${money(sk.total)} to the pot of gold`);
   lines.push('', 'Full standings, weekly results and skins are in the attached Excel workbook.');
   return { subject, body: lines.join('\n'), facts };
 }
